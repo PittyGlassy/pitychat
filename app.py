@@ -1,5 +1,4 @@
-import os, base64, random, string, sqlite3, threading, time, smtplib, requests
-from email.mime.text import MIMEText
+import os, base64, random, string, sqlite3, threading, time, requests
 from flask import Flask, render_template, request, session, redirect, jsonify, Response
 from flask_socketio import SocketIO, emit, join_room
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -11,7 +10,6 @@ U_API = d("aHR0cHM6Ly91c2Vycy5yb2Jsb3guY29tL3YxL3VzZXJuYW1lcy91c2Vycw==")
 P_API = d("aHR0cHM6Ly91c2Vycy5yb2Jsb3guY29tL3YxL3VzZXJzLw==")
 A_API = d("aHR0cHM6Ly90aHVtYm5haWxzLnJvYmxveC5jb20vdjEvdXNlcnMvYXZhdGFyLWhlYWRzaG90P3VzZXJJZHM9")
 PRES_API = d("aHR0cHM6Ly9wcmVzZW5jZS5yb2Jsb3guY29tL3YxL3ByZXNlbmNlL3VzZXJz")
-SMTP_HOST = "smtp." + "gmail.com"
 SVG_NS = "http://www.w3." + "org/2000/svg"
 
 os.makedirs("templates", exist_ok=True)
@@ -32,23 +30,7 @@ db.close()
 app = Flask(__name__)
 app.secret_key = "rblx_secret_key"
 sio = SocketIO(app, cors_allowed_origins="*", max_http_buffer_size=20000000)
-pending, login_2fa, in_game = {}, {}, set()
-
-def send_mail(to_addr, code):
-    print(f"\n[PITYCHAT 2FA] Код для {to_addr}: {code}\n")
-    s_user = os.environ.get("SMTP_USER")
-    s_pass = os.environ.get("SMTP_PASS")
-    if s_user and s_pass and to_addr:
-        try:
-            msg = MIMEText(f"Ваш код подтверждения входа в PityChat: {code}")
-            msg["Subject"] = "Код входа PityChat"
-            msg["From"] = s_user
-            msg["To"] = to_addr
-            with smtplib.SMTP_SSL(SMTP_HOST, 465) as srv:
-                srv.login(s_user, s_pass)
-                srv.send_message(msg)
-        except Exception as e:
-            print("SMTP error:", e)
+pending, login_check, in_game, online_sids = {}, {}, set(), {}
 
 def track():
     while True:
@@ -109,6 +91,7 @@ def login():
                     u = next(iter(ulist))
                     code = "RBLX-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
                     pending[uname.lower()] = {"c": code, "id": u["id"], "n": u["name"], "p": generate_password_hash(pwd), "e": email, "did": did}
+                    info_t = f"Чтобы создать аккаунт, вставьте код в описание About профиля {u['name']}:"
                     step = 2
         elif act == "verify":
             rec = pending.get(uname.lower())
@@ -124,7 +107,9 @@ def login():
                 del pending[uname.lower()]
                 c.close()
                 return redirect("/chat")
-            else: err, step, code = "Код не найден в About!", 2, rec["c"]
+            else:
+                err, step, code = "Код не найден в About!", 2, rec["c"]
+                info_t = f"Вставьте код в описание About профиля {rec['n']}:"
         elif act == "login":
             row = c.execute("SELECT id, name, av, pwd, email FROM users WHERE LOWER(name)=LOWER(?)", (uname,)).fetchone()
             if not row: err = "Неверный ник или пароль!"
@@ -132,36 +117,34 @@ def login():
                 uid, rname, rav, rpwd, remail = row
                 if not rpwd or not check_password_hash(rpwd, pwd): err = "Неверный ник или пароль!"
                 else:
-                    has_devs = c.execute("SELECT 1 FROM devices WHERE uid=?", (uid,)).fetchone()
                     is_known = c.execute("SELECT 1 FROM devices WHERE uid=? AND did=?", (uid, did)).fetchone()
-                    if not has_devs:
-                        c.execute("INSERT INTO devices VALUES (?,?)", (uid, did))
-                        c.commit()
-                        is_known = True
-                    ecode = "".join(random.choices(string.digits, k=6))
-                    login_2fa[rname.lower()] = {"uid": uid, "name": rname, "av": rav, "code": ecode, "did": did, "approved": False}
-                    send_mail(remail, ecode)
-                    if is_known:
-                        info_t = f"Введите 6-значный код, отправленный на {remail or 'вашу почту'}:"
-                    else:
-                        ua = request.headers.get("User-Agent", "Неизвестное устройство")[:45]
+                    someone_online = bool(online_sids.get(uid))
+                    if is_known and not someone_online:
+                        session["user"] = {"id": uid, "name": rname, "avatar": rav}
+                        c.close()
+                        return redirect("/chat")
+                    code = "RBLX-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+                    if someone_online:
+                        login_check[rname.lower()] = {"uid": uid, "name": rname, "av": rav, "code": code, "did": did, "approved": False}
+                        ua = request.headers.get("User-Agent", "Устройство")[:45]
                         sio.emit("ask_dev", {"did": did, "ua": ua}, room=f"u_{uid}")
-                        info_t = "Новое устройство! Подтвердите вход на основном устройстве или введите код с почты:"
-                    step, uname = 3, rname
-        elif act == "check_2fa":
-            rec = login_2fa.get(uname.lower())
-            ecode = request.form.get("ecode", "").strip()
+                        step, uname = 3, rname
+                    else:
+                        pending[rname.lower()] = {"c": code, "id": uid, "n": rname, "p": rpwd, "e": remail, "did": did}
+                        info_t = f"На аккаунте сейчас никого нет. Подтвердите вход с нового устройства, вставив код в About профиля {rname}:"
+                        step, uname = 2, rname
+        elif act == "check_dev":
+            rec = login_check.get(uname.lower())
             if not rec: err = "Сессия входа истекла."
-            elif rec["approved"] or ecode == rec["code"]:
+            elif rec["approved"] or rec["code"] in requests.get(f"{P_API}{rec['uid']}").json().get("description", ""):
                 c.execute("INSERT OR IGNORE INTO devices VALUES (?,?)", (rec["uid"], rec["did"]))
                 c.commit()
                 session["user"] = {"id": rec["uid"], "name": rec["name"], "avatar": rec["av"]}
-                del login_2fa[uname.lower()]
+                del login_check[uname.lower()]
                 c.close()
                 return redirect("/chat")
             else:
-                err, step = "Неверный код или вход еще не подтвержден!", 3
-                info_t = "Введите код с почты или нажмите «Разрешить» на первом устройстве:"
+                err, step, code = "Вход еще не разрешен и код не найден в About!", 3, rec["code"]
         c.close()
     return render_template("login.html", error=err, step=step, uname=uname, code=code, info_text=info_t)
 
@@ -220,7 +203,7 @@ def on_approve(d):
     u = session.get("user")
     did = d.get("did")
     if u and did:
-        rec = login_2fa.get(u["name"].lower())
+        rec = login_check.get(u["name"].lower())
         if rec and rec["uid"] == u["id"] and rec["did"] == did:
             rec["approved"] = True
             emit("dev_ok", {"did": did}, room=f"wait_{did}")
@@ -229,9 +212,17 @@ def on_approve(d):
 def on_join(d):
     u = session.get("user")
     if not u: return
-    join_room(f"u_{u['id']}")
+    uid = u["id"]
+    online_sids.setdefault(uid, set()).add(request.sid)
+    join_room(f"u_{uid}")
     t = str(d.get("t", "0"))
-    join_room("g" if t == "0" else ("srv_global" if t == "srv" else f"dm_{min(u['id'],int(t))}_{max(u['id'],int(t))}"))
+    join_room("g" if t == "0" else ("srv_global" if t == "srv" else f"dm_{min(uid,int(t))}_{max(uid,int(t))}"))
+
+@sio.on("disconnect")
+def on_disc():
+    u = session.get("user")
+    if u and u["id"] in online_sids:
+        online_sids[u["id"]].discard(request.sid)
 
 @sio.on("rtc")
 def on_rtc(d):
