@@ -1,5 +1,4 @@
 import base64
-from urllib.parse import quote
 
 LT, GT = chr(60), chr(62)
 
@@ -46,17 +45,17 @@ def get_html():
         el("input", None, 'type="hidden" name="act" value="verify"') +
         el("input", None, 'type="hidden" name="uname" value="{{ uname }}"') +
         el("input", None, 'type="hidden" name="did" class="did-inp"') +
-        el("div", "Добавьте код в описание About профиля " + el("b", "{{ uname }}") + ":", 'class="sub"') +
+        el("div", "{{ info_text }}", 'class="sub"') +
         el("div", "{{ code }}", 'class="code"') +
-        el("button", "Подтвердить профиль", 'type="submit" class="btn-acc"'),
+        el("button", "Я вставил код в About, войти", 'type="submit" class="btn-acc"'),
         'method="POST"')
     f3 = el("form",
-        el("input", None, 'type="hidden" name="act" value="check_2fa"') +
+        el("input", None, 'type="hidden" name="act" value="check_dev"') +
         el("input", None, 'type="hidden" name="uname" value="{{ uname }}"') +
         el("input", None, 'type="hidden" name="did" class="did-inp"') +
-        el("div", "{{ info_text }}", 'class="sub"') +
-        el("input", None, 'name="ecode" placeholder="Код из письма (6 цифр)" autocomplete="off"') +
-        el("button", "Подтвердить вход", 'type="submit" class="btn-acc"'),
+        el("div", "На аккаунте уже есть активное устройство. Нажмите «ОК» во всплывающем окне на нём, либо подтвердите через описание About профиля " + el("b", "{{ uname }}") + ":", 'class="sub"') +
+        el("div", "{{ code }}", 'class="code"') +
+        el("button", "Проверить подтверждение", 'type="submit" class="btn-acc"'),
         'id="auto-f" method="POST"')
     box = el("div",
         el("h2", "PityChat") + el("div", "Защищенный вход", 'class="sub"') +
